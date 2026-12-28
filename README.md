@@ -152,14 +152,43 @@ A request is rejected when it overlaps an approved loan for the same tool. Appro
 
 ## Architecture
 
-```text
-Browser -> Next.js + Clerk -> Convex
-Convex mutation -> scheduled action -> signed POST to n8n webhook
-n8n verifies HMAC -> emails the relevant user -> signed write-back to Convex
-Daily n8n schedule -> signed GET overdue loans -> email borrower -> signed reminder write-back
+```mermaid
+flowchart TB
+    Browser["Browser"] --> Web["Next.js App Router"]
+    Clerk["Clerk"] -->|"Sign-in and session JWT"| Web
+    Web -->|"Public catalog or authenticated queries and mutations"| Functions
+
+    subgraph Convex [Convex backend]
+        Functions["Queries and mutations<br/>JWT validation, roles and ownership"]
+        Data[("Users, tools, loans and automation events")]
+        Notify["Scheduled notification action"]
+        Http["HTTP actions<br/>Verify n8n signatures"]
+
+        Functions -->|"Read and write"| Data
+        Functions -->|"Schedule on loan change"| Notify
+        Http -->|"Read overdue loans and record status"| Data
+    end
+
+    subgraph Automations [n8n workflows]
+        Notification["Loan notification<br/>Verify Convex signature"]
+        Reminder["Overdue reminders<br/>Run daily"]
+        Failures["Shared error workflow"]
+
+        Notification -. On failure .-> Failures
+        Reminder -. On failure .-> Failures
+    end
+
+    Notify -->|"HMAC-signed loan event"| Notification
+    Notification -->|"HMAC-signed notification status"| Http
+    Reminder -->|"HMAC-signed overdue query and reminder status"| Http
+
+    Notification --> Gmail["Gmail API"]
+    Reminder --> Gmail
+    Gmail --> Inbox["Lender or borrower inbox"]
 ```
 
-Loan mutations succeed even if n8n is down. The notification is scheduled after the mutation commits.
+- **Loan notifications:** Convex schedules the action in the loan mutation. It runs after the transaction commits, so n8n availability does not block the loan update. After sending the email, n8n posts the notification status to `POST /n8n/notifications`.
+- **Overdue reminders:** The daily workflow calls `GET /n8n/overdue-loans`, emails the borrowers with overdue loans, and records the result via `POST /n8n/reminders`.
 
 ## Security decisions
 
@@ -177,7 +206,7 @@ Loan mutations succeed even if n8n is down. The notification is scheduled after 
 - Convex calls n8n with `N8N_WEBHOOK_SECRET`. n8n calls Convex HTTP actions with `CONVEX_HTTP_SECRET`. The two directions do not share a secret.
 - Notification payloads contain `eventId`, `event`, `loanId`, `toolName`, dates, `status`, `recipientEmail`, and `recipientName` only.
 - Overdue GET responses contain `loanId`, `toolName`, `endDate`, `borrowerEmail`, and `borrowerName` only.
-- Write-backs are idempotent on `eventId`. A retry does not create a second reminder for the same loan on the same day.
+- Write-backs are idempotent on `eventId`. This prevents duplicate records, but a workflow retry after a successful Gmail send and a failed write-back can send another email.
 - If a recipient has no email, Convex skips the webhook and records a skipped notification.
 - `tools.listAvailable` is public, but it returns only `_id`, `name`, and `category`. `ownerId` stays private. Signed-in catalog views add condition, description, and availability, still without owner identity.
 - Loan views show the other person's name only to the borrower or the lender involved in that loan.
