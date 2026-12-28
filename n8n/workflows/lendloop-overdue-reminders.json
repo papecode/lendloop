@@ -1,0 +1,422 @@
+{
+  "name": "LendLoop overdue reminders",
+  "nodes": [
+    {
+      "id": "815e6dcb-2df0-4556-b162-8485dc09f140",
+      "name": "Daily overdue schedule",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.4,
+      "position": [0, 0],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "days",
+              "daysInterval": 1,
+              "triggerAtHour": 8,
+              "triggerAtMinute": 0
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "338c0579-2a07-40f1-ae17-4c70e711c1da",
+      "name": "Prepare overdue request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [272, 128],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const timestamp = String(Date.now());\nreturn [{ json: { timestamp, signedPayload: timestamp + '.' } }];"
+      }
+    },
+    {
+      "id": "5fdcfdb3-381f-4920-8b18-dbbab31492d3",
+      "name": "Sign overdue request",
+      "type": "n8n-nodes-base.crypto",
+      "typeVersion": 2,
+      "position": [496, 128],
+      "parameters": {
+        "action": "hmac",
+        "binaryData": false,
+        "type": "SHA256",
+        "value": "={{ $json.signedPayload }}",
+        "dataPropertyName": "signature",
+        "encoding": "hex"
+      }
+    },
+    {
+      "id": "45335ee2-94fc-4c05-9da4-40ba81e828c8",
+      "name": "Fetch overdue loans",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [720, 128],
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $env.CONVEX_SITE_URL }}/n8n/overdue-loans",
+        "authentication": "none",
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-LendLoop-Timestamp",
+              "value": "={{ $json.timestamp }}"
+            },
+            {
+              "name": "X-LendLoop-Signature",
+              "value": "={{ $json.signature }}"
+            }
+          ]
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000
+    },
+    {
+      "id": "2252d445-f3b9-414b-97ae-ded4a90c5622",
+      "name": "Split overdue loans",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1.1,
+      "position": [944, 128],
+      "parameters": {
+        "fieldToSplitOut": "loans",
+        "include": "allOtherFields"
+      }
+    },
+    {
+      "id": "372d6c1f-6d29-41ef-80c5-b99e14d3ddc8",
+      "name": "Keep borrowers with email",
+      "type": "n8n-nodes-base.filter",
+      "typeVersion": 2.4,
+      "position": [1168, 128],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.borrowerEmail }}",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "ef7496d0-e4f1-479f-bd6c-225a90725c0b",
+      "name": "Send overdue reminder",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [1024, 128],
+      "parameters": {
+        "resource": "message",
+        "operation": "send",
+        "authentication": "oAuth2",
+        "sendTo": "={{ $json.borrowerEmail }}",
+        "subject": "=LendLoop reminder: {{ $json.toolName }} is overdue",
+        "emailType": "text",
+        "message": "=Hello {{ $json.borrowerName }},\n\nThe loan for {{ $json.toolName }} ended on {{ $json.endDate }}. Please return the tool.\n",
+        "options": {
+          "appendAttribution": false,
+          "senderName": "LendLoop"
+        }
+      },
+      "webhookId": "d2a85054-c176-46be-b2e8-a568191b15b2",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000
+    },
+    {
+      "id": "cd63e981-1bfc-4d57-b6ff-e44e34e3450d",
+      "name": "Prepare reminder write-back",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.5,
+      "position": [1248, 128],
+      "parameters": {
+        "mode": "manual",
+        "includeOtherFields": false,
+        "assignments": {
+          "assignments": [
+            {
+              "id": "loan-id",
+              "name": "loanId",
+              "value": "={{ $('Loop overdue loans').item.json.loanId }}",
+              "type": "string"
+            },
+            {
+              "id": "today",
+              "name": "reminderDate",
+              "value": "={{ $('Loop overdue loans').item.json.today }}",
+              "type": "string"
+            },
+            {
+              "id": "event-id",
+              "name": "eventId",
+              "value": "={{ $('Loop overdue loans').item.json.loanId }}:reminder:{{ $('Loop overdue loans').item.json.today }}",
+              "type": "string"
+            },
+            {
+              "id": "status",
+              "name": "status",
+              "value": "sent",
+              "type": "string"
+            },
+            {
+              "id": "timestamp",
+              "name": "timestamp",
+              "value": "={{ Date.now() }}",
+              "type": "string"
+            },
+            {
+              "id": "body",
+              "name": "writebackBody",
+              "value": "={{ JSON.stringify({ loanId: $('Loop overdue loans').item.json.loanId, reminderDate: $('Loop overdue loans').item.json.today, eventId: $('Loop overdue loans').item.json.loanId + ':reminder:' + $('Loop overdue loans').item.json.today, status: 'sent' }) }}",
+              "type": "string"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "0663577f-6bad-4077-bab4-0c6a55060072",
+      "name": "Sign reminder write-back",
+      "type": "n8n-nodes-base.crypto",
+      "typeVersion": 2,
+      "position": [1472, 128],
+      "parameters": {
+        "action": "hmac",
+        "binaryData": false,
+        "type": "SHA256",
+        "value": "={{ $json.timestamp }}.{{ $json.writebackBody }}",
+        "dataPropertyName": "writebackSignature",
+        "encoding": "hex"
+      }
+    },
+    {
+      "id": "b631b50c-aed7-419f-b858-90444a26fb0c",
+      "name": "Write reminder status",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [1696, 128],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.CONVEX_SITE_URL }}/n8n/reminders",
+        "authentication": "none",
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "X-LendLoop-Timestamp",
+              "value": "={{ $json.timestamp }}"
+            },
+            {
+              "name": "X-LendLoop-Signature",
+              "value": "={{ $json.writebackSignature }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ $json.writebackBody }}"
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000
+    },
+    {
+      "id": "2527ae95-578f-4deb-a282-e597945f0f3c",
+      "name": "Loop overdue loans",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [752, 0],
+      "parameters": {
+        "batchSize": 1
+      }
+    },
+    {
+      "id": "a78b2f92-b47b-444e-a03f-88e17b2e3dfd",
+      "name": "Sticky Note 3547c53a",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [784, 320],
+      "parameters": {
+        "content": "Daily overdue reminders. HMAC secrets stay in Crypto credentials. Set CONVEX_SITE_URL on n8n. Write-backs are idempotent per loan and date.",
+        "color": 5
+      }
+    }
+  ],
+  "connections": {
+    "Daily overdue schedule": {
+      "main": [
+        [
+          {
+            "node": "Prepare overdue request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare overdue request": {
+      "main": [
+        [
+          {
+            "node": "Sign overdue request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sign overdue request": {
+      "main": [
+        [
+          {
+            "node": "Fetch overdue loans",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch overdue loans": {
+      "main": [
+        [
+          {
+            "node": "Split overdue loans",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Split overdue loans": {
+      "main": [
+        [
+          {
+            "node": "Keep borrowers with email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Keep borrowers with email": {
+      "main": [
+        [
+          {
+            "node": "Loop overdue loans",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send overdue reminder": {
+      "main": [
+        [
+          {
+            "node": "Prepare reminder write-back",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare reminder write-back": {
+      "main": [
+        [
+          {
+            "node": "Sign reminder write-back",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sign reminder write-back": {
+      "main": [
+        [
+          {
+            "node": "Write reminder status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write reminder status": {
+      "main": [
+        [
+          {
+            "node": "Loop overdue loans",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop overdue loans": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Send overdue reminder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all",
+    "saveManualExecutions": true,
+    "executionOrder": "v1",
+    "availableInMCP": true,
+    "errorWorkflow": "HTQ4zldc4ohxN1S0"
+  },
+  "nodeGroups": [
+    {
+      "id": "685dff54-8aa5-4866-900c-c98eecbb0948",
+      "name": "Fetch overdue loans",
+      "nodeNames": [
+        "Prepare overdue request",
+        "Sign overdue request",
+        "Fetch overdue loans",
+        "Split overdue loans",
+        "Keep borrowers with email"
+      ],
+      "description": "Sign the Convex GET, fetch overdue loans, and keep borrowers who have an email."
+    },
+    {
+      "id": "f1bb71c2-044d-4d93-9e38-48d8259930a7",
+      "name": "Send reminder",
+      "nodeNames": [
+        "Send overdue reminder",
+        "Prepare reminder write-back",
+        "Sign reminder write-back",
+        "Write reminder status"
+      ],
+      "description": "Email the borrower and write the reminder status back to Convex."
+    }
+  ]
+}

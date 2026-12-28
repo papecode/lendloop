@@ -1,0 +1,530 @@
+{
+  "name": "LendLoop request notification",
+  "nodes": [
+    {
+      "id": "05123276-ea87-4b43-b4ed-093040ef2d48",
+      "name": "Request webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.2,
+      "position": [0, 224],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "lendloop-request",
+        "authentication": "none",
+        "responseMode": "responseNode",
+        "options": {
+          "rawBody": true
+        }
+      },
+      "webhookId": "c16c4679-79e4-403e-bc1e-043ef48ee901"
+    },
+    {
+      "id": "441b46d9-692a-4d8e-add6-80d1465a236a",
+      "name": "Extract signed payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [224, 224],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "language": "javaScript",
+        "jsCode": "const item = $input.first();\nconst json = item.json ?? {};\nconst headers = json.headers ?? {};\nconst timestamp = String(headers['x-lendloop-timestamp'] ?? headers['X-LendLoop-Timestamp'] ?? '');\nconst signature = String(headers['x-lendloop-signature'] ?? headers['X-LendLoop-Signature'] ?? '');\nlet rawBody = '';\nif (typeof json.body === 'string') {\n  rawBody = json.body;\n} else if (item.binary && item.binary.data && item.binary.data.data) {\n  rawBody = Buffer.from(item.binary.data.data, 'base64').toString('utf8');\n} else if (json.body && typeof json.body === 'object') {\n  rawBody = JSON.stringify(json.body);\n}\nlet payload = {};\ntry { payload = rawBody ? JSON.parse(rawBody) : (json.body ?? {}); } catch (error) { payload = {}; }\nconst timestampMs = Number(timestamp);\nreturn [{ json: { timestamp, signature, rawBody, signedPayload: timestamp + '.' + rawBody, timestampFresh: Number.isFinite(timestampMs) && Math.abs(Date.now() - timestampMs) <= 300000, eventId: payload.eventId ?? '', event: payload.event ?? '', loanId: payload.loanId ?? '', toolName: payload.toolName ?? '', startDate: payload.startDate ?? '', endDate: payload.endDate ?? '', status: payload.status ?? '', recipientEmail: payload.recipientEmail ?? '', recipientName: payload.recipientName ?? 'Neighbor' } }];"
+      }
+    },
+    {
+      "id": "3617633d-b9b2-4d21-9fe4-4027cbcdaeb0",
+      "name": "Timestamp is fresh",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [448, 224],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.timestampFresh }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true"
+              },
+              "rightValue": true
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "a164bc46-d3be-4f77-846e-8c1e4502c30e",
+      "name": "Compute inbound HMAC",
+      "type": "n8n-nodes-base.crypto",
+      "typeVersion": 2,
+      "position": [672, 144],
+      "parameters": {
+        "action": "hmac",
+        "binaryData": false,
+        "type": "SHA256",
+        "value": "={{ $json.signedPayload }}",
+        "dataPropertyName": "expectedSignature",
+        "encoding": "hex"
+      }
+    },
+    {
+      "id": "4bc05b1c-f4b5-42f3-9892-a25d81bf8bdb",
+      "name": "Signature matches",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [896, 144],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.expectedSignature }}",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              },
+              "rightValue": "={{ $json.signature }}"
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {
+          "ignoreCase": false
+        }
+      }
+    },
+    {
+      "id": "7e6c33ee-4545-44cf-a45d-5973928d385b",
+      "name": "Recipient has email",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [1120, 96],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose"
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.recipientEmail }}",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      }
+    },
+    {
+      "id": "920dfcc9-0167-4409-a840-704a8794deec",
+      "name": "Send loan email",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [1392, 128],
+      "parameters": {
+        "resource": "message",
+        "operation": "send",
+        "authentication": "oAuth2",
+        "sendTo": "={{ $json.recipientEmail }}",
+        "subject": "=LendLoop: {{ $json.toolName }} request {{ $json.status }}",
+        "emailType": "text",
+        "message": "=Hello {{ $json.recipientName }},\n\nThe loan request for {{ $json.toolName }} is now {{ $json.status }}.\nDates: {{ $json.startDate }} to {{ $json.endDate }}.\n",
+        "options": {
+          "appendAttribution": false,
+          "senderName": "LendLoop"
+        }
+      },
+      "webhookId": "6c91d9ba-04a0-41a1-8e0e-5f251a64daf4",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000
+    },
+    {
+      "id": "9e9f1a02-7287-48e4-8485-cebd4ab482bb",
+      "name": "Prepare sent write-back",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.5,
+      "position": [1616, 128],
+      "parameters": {
+        "mode": "manual",
+        "includeOtherFields": false,
+        "assignments": {
+          "assignments": [
+            {
+              "id": "event-id",
+              "name": "eventId",
+              "value": "={{ $('Extract signed payload').item.json.eventId }}",
+              "type": "string"
+            },
+            {
+              "id": "loan-id",
+              "name": "loanId",
+              "value": "={{ $('Extract signed payload').item.json.loanId }}",
+              "type": "string"
+            },
+            {
+              "id": "status",
+              "name": "status",
+              "value": "sent",
+              "type": "string"
+            },
+            {
+              "id": "timestamp",
+              "name": "timestamp",
+              "value": "={{ Date.now() }}",
+              "type": "string"
+            },
+            {
+              "id": "body",
+              "name": "writebackBody",
+              "value": "={{ JSON.stringify({ eventId: $('Extract signed payload').item.json.eventId, loanId: $('Extract signed payload').item.json.loanId, status: 'sent' }) }}",
+              "type": "string"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "d03aaa3e-be65-4d33-8057-f093623747ec",
+      "name": "Sign Convex write-back",
+      "type": "n8n-nodes-base.crypto",
+      "typeVersion": 2,
+      "position": [1920, 224],
+      "parameters": {
+        "action": "hmac",
+        "binaryData": false,
+        "type": "SHA256",
+        "value": "={{ $json.timestamp }}.{{ $json.writebackBody }}",
+        "dataPropertyName": "writebackSignature",
+        "encoding": "hex"
+      }
+    },
+    {
+      "id": "ed5838e7-2814-4a05-92fd-e029865c4516",
+      "name": "Write notification status",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [2144, 224],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.CONVEX_SITE_URL }}/n8n/notifications",
+        "authentication": "none",
+        "sendHeaders": true,
+        "specifyHeaders": "keypair",
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            },
+            {
+              "name": "X-LendLoop-Timestamp",
+              "value": "={{ $json.timestamp }}"
+            },
+            {
+              "name": "X-LendLoop-Signature",
+              "value": "={{ $json.writebackSignature }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ $json.writebackBody }}"
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1000
+    },
+    {
+      "id": "bcd29826-f0f8-4a24-9534-fc78340c5e8a",
+      "name": "Accept webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [2368, 224],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "{ \"ok\": true }",
+        "options": {
+          "responseCode": 200
+        }
+      }
+    },
+    {
+      "id": "dd37bf1e-2713-43de-80d6-bb1cc99966d9",
+      "name": "Prepare skipped write-back",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.5,
+      "position": [1504, 192],
+      "parameters": {
+        "mode": "manual",
+        "includeOtherFields": false,
+        "assignments": {
+          "assignments": [
+            {
+              "id": "event-id",
+              "name": "eventId",
+              "value": "={{ $json.eventId }}",
+              "type": "string"
+            },
+            {
+              "id": "loan-id",
+              "name": "loanId",
+              "value": "={{ $json.loanId }}",
+              "type": "string"
+            },
+            {
+              "id": "status",
+              "name": "status",
+              "value": "skipped",
+              "type": "string"
+            },
+            {
+              "id": "timestamp",
+              "name": "timestamp",
+              "value": "={{ Date.now() }}",
+              "type": "string"
+            },
+            {
+              "id": "body",
+              "name": "writebackBody",
+              "value": "={{ JSON.stringify({ eventId: $json.eventId, loanId: $json.loanId, status: 'skipped' }) }}",
+              "type": "string"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "55cbfe2e-446a-488e-a9dc-d7a59f3e33d9",
+      "name": "Reject invalid signature",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [1120, 320],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "{ \"error\": \"Invalid signature\" }",
+        "options": {
+          "responseCode": 401
+        }
+      }
+    },
+    {
+      "id": "db5cb204-0dad-4ec0-a137-e176a094b669",
+      "name": "Sticky Note 6bbd4976",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [192, 48],
+      "parameters": {
+        "content": "Verify HMAC before sending email. Secrets stay in n8n credentials. Set CONVEX_SITE_URL on the n8n instance.",
+        "color": 4,
+        "width": 832,
+        "height": 304
+      }
+    }
+  ],
+  "connections": {
+    "Request webhook": {
+      "main": [
+        [
+          {
+            "node": "Extract signed payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract signed payload": {
+      "main": [
+        [
+          {
+            "node": "Timestamp is fresh",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Timestamp is fresh": {
+      "main": [
+        [
+          {
+            "node": "Compute inbound HMAC",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Reject invalid signature",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compute inbound HMAC": {
+      "main": [
+        [
+          {
+            "node": "Signature matches",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Signature matches": {
+      "main": [
+        [
+          {
+            "node": "Recipient has email",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Reject invalid signature",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Recipient has email": {
+      "main": [
+        [
+          {
+            "node": "Send loan email",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Prepare skipped write-back",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send loan email": {
+      "main": [
+        [
+          {
+            "node": "Prepare sent write-back",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare sent write-back": {
+      "main": [
+        [
+          {
+            "node": "Sign Convex write-back",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sign Convex write-back": {
+      "main": [
+        [
+          {
+            "node": "Write notification status",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write notification status": {
+      "main": [
+        [
+          {
+            "node": "Accept webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare skipped write-back": {
+      "main": [
+        [
+          {
+            "node": "Sign Convex write-back",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all",
+    "saveManualExecutions": true,
+    "executionOrder": "v1",
+    "availableInMCP": true,
+    "errorWorkflow": "HTQ4zldc4ohxN1S0"
+  },
+  "nodeGroups": [
+    {
+      "id": "cd72710e-7d39-4af2-9a20-01cfb403ef4a",
+      "name": "Extract payload",
+      "nodeNames": [
+        "Extract signed payload",
+        "Timestamp is fresh"
+      ],
+      "description": "Read the signed webhook body and reject timestamps older than five minutes."
+    },
+    {
+      "id": "2ba70daa-086f-466c-af19-c950e862cd78",
+      "name": "Compare HMAC",
+      "nodeNames": [
+        "Compute inbound HMAC",
+        "Signature matches"
+      ],
+      "description": "Recompute the HMAC and compare it with the request signature."
+    },
+    {
+      "id": "596c2b71-ddab-49c3-98fd-b0076166e395",
+      "name": "Notify recipient",
+      "nodeNames": [
+        "Send loan email",
+        "Prepare sent write-back"
+      ],
+      "description": "Send the loan status email, then prepare the sent write-back payload."
+    },
+    {
+      "id": "ea4c884f-bace-474b-80f3-0a8a7c991878",
+      "name": "Write-back",
+      "nodeNames": [
+        "Sign Convex write-back",
+        "Write notification status",
+        "Accept webhook"
+      ],
+      "description": "Sign and post the notification result to Convex, then acknowledge the webhook."
+    }
+  ]
+}
