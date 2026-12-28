@@ -22,7 +22,9 @@
 
 # misc
 .DS_Store
+Thumbs.db
 *.pem
+.tmp-*
 
 # debug
 npm-debug.log*
@@ -41,4 +43,8 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# local tool state and personal notes
 .clerk/
+/.convex/
+CLAUDE.md

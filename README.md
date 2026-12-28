@@ -59,16 +59,33 @@ npx convex run users:promoteAdmin "{\"userId\":\"<user id>\"}"
 
 In the Clerk dashboard, activate the Convex integration so session tokens include the `aud: "convex"` claim and the `email` claim. If that integration is unavailable, create a JWT template named `convex` with `"aud": "convex"` and `"email": "{{user.primary_email_address}}"`. `ConvexProviderWithClerk` requests that template when the session token does not already carry the Convex audience.
 
-## Convex on the VPS
+## Environment variables
 
-n8n already runs on the VPS. Convex must be reachable from n8n, so run the official self-hosted backend next to it.
+| Where | Variable | Purpose |
+|---|---|---|
+| `.env.local` (Next.js) | `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY`, `CLERK_SECRET_KEY` | Clerk auth keys |
+| `.env.local` (Next.js) | `NEXT_PUBLIC_CLERK_SIGN_IN_URL`, `NEXT_PUBLIC_CLERK_SIGN_UP_URL` | Auth routes (`/sign-in`, `/sign-up`) |
+| `.env.local` (Next.js) | `NEXT_PUBLIC_CONVEX_URL` | Convex deployment URL (written by `npx convex dev`) |
+| Convex (`npx convex env set`) | `CLERK_JWT_ISSUER_DOMAIN` | Clerk issuer used to validate JWTs |
+| Convex (`npx convex env set`) | `N8N_WEBHOOK_URL` | n8n request notification webhook URL |
+| Convex (`npx convex env set`) | `N8N_WEBHOOK_SECRET` | HMAC-SHA256 secret for Convex -> n8n requests |
+| Convex (`npx convex env set`) | `CONVEX_HTTP_SECRET` | HMAC-SHA256 secret for n8n -> Convex HTTP actions |
+| n8n container | `CONVEX_SITE_URL` | Convex HTTP actions origin (`http://host.docker.internal:3211` locally) |
+| n8n container | `N8N_BLOCK_ENV_ACCESS_IN_NODE` | Must be `false` so HTTP Request nodes can read `$env.CONVEX_SITE_URL` |
+
+See [`.env.example`](.env.example) and [`.env.docker.example`](.env.docker.example) for placeholder templates. Never commit `.env.local` or real secrets.
+
+## Self-hosted Convex with Docker (optional)
+
+For a self-hosted Convex deployment alongside n8n (for example on a VPS), [`docker-compose.yml`](docker-compose.yml) includes the official Convex backend, Convex dashboard, and n8n:
 
 ```bash
+cp .env.docker.example .env
 docker compose up -d
 docker compose exec backend ./generate_admin_key.sh
 ```
 
-Copy [`.env.docker.example`](.env.docker.example) to `.env` beside `docker-compose.yml` and set the origins to the VPS URLs. HTTP actions are served on port `3211`. Keep the dashboard on `6791` off the public internet, or put it behind auth.
+Update the origins in `.env` to match your host or reverse proxy. HTTP actions are served on port `3211`. Keep the dashboard on `6791` off the public internet, or put it behind auth.
 
 Then point the Convex CLI at the self-hosted backend:
 
@@ -78,17 +95,17 @@ CONVEX_SELF_HOSTED_ADMIN_KEY=replace_with_admin_key
 npx convex dev
 ```
 
-n8n needs `CONVEX_SITE_URL` set to the HTTP actions origin, for example `http://your-vps:3211`. Local Convex on `127.0.0.1` cannot be reached by a remote n8n instance.
+Set `CONVEX_SITE_URL` on n8n to the reachable HTTP actions origin (for example `http://backend:3211` on the same Docker network, or `https://your-convex-site-origin`).
 
 ## n8n workflows
 
-The current local setup keeps Next.js, Clerk, and Convex on the host, and n8n in Docker at [http://localhost:5678](http://localhost:5678). Convex on the host can call `http://localhost:5678`. The n8n container must call Convex HTTP actions at `http://host.docker.internal:3211`, so set `CONVEX_SITE_URL` on the n8n container to that origin. n8n also needs `N8N_BLOCK_ENV_ACCESS_IN_NODE=false`; otherwise HTTP nodes cannot read `$env.CONVEX_SITE_URL` and the signed write-back fails after the email is sent.
-
-Keep the n8n data volume when you recreate the container, so workflows and credentials stay in place:
+For local development with Next.js and `npx convex dev` on the host, start only the `n8n` service from [`docker-compose.yml`](docker-compose.yml):
 
 ```bash
-docker run -d --name n8n --restart unless-stopped -p 5678:5678 -v n8n_docker_n8n_data:/home/node/.n8n --add-host=host.docker.internal:host-gateway -e CONVEX_SITE_URL=http://host.docker.internal:3211 -e N8N_BLOCK_ENV_ACCESS_IN_NODE=false docker.n8n.io/n8nio/n8n
+docker compose up -d n8n
 ```
+
+n8n runs at [http://localhost:5678](http://localhost:5678). Convex on the host calls `http://localhost:5678/webhook/lendloop-request`, and the n8n container reaches Convex HTTP actions through `http://host.docker.internal:3211`. `N8N_BLOCK_ENV_ACCESS_IN_NODE=false` is set so HTTP Request nodes can read `$env.CONVEX_SITE_URL` for signed write-backs.
 
 Exported JSON lives in [`n8n/workflows/`](n8n/workflows/). Import those files if the live workflows are missing. Secrets are not in the export. After an import, relink **LendLoop error handler** as the error workflow: workflow ids change between n8n instances.
 
@@ -130,7 +147,7 @@ A request is rejected when it overlaps an approved loan for the same tool. Appro
 - `lib/` — shared helpers.
 - `convex/` — Convex backend, peer to `app/`.
 - `n8n/workflows/` — exported n8n workflow JSON.
-- `docker-compose.yml` — self-hosted Convex backend and dashboard.
+- `docker-compose.yml` — local n8n and optional self-hosted Convex backend + dashboard.
 - `proxy.ts` — Clerk session handling for Next.js 16.
 
 ## Architecture
@@ -167,4 +184,12 @@ Loan mutations succeed even if n8n is down. The notification is scheduled after 
 - `today` is passed into availability queries for display. Mutations revalidate dates on the server and do not trust the client for authorization.
 - Demo tools are inserted by the internal mutation `seed.demoTools`, which clients cannot call.
 
-Production notes will be completed in the final documentation step.
+## What I would change for production
+
+- **HTTPS and network isolation**: Terminate TLS in front of Next.js, Convex, and n8n (reverse proxy or managed platform). Restrict the n8n editor and Convex dashboard behind VPN/SSO or IP allowlists instead of exposing admin ports publicly.
+- **Transactional email**: Replace Gmail OAuth in Google Testing mode (whose refresh tokens expire after 7 days and use personal account quotas) with a dedicated transactional provider such as Resend, Postmark, or Amazon SES on a verified domain with SPF, DKIM, and DMARC.
+- **Secrets management and key rotation**: Store Clerk, Convex, and HMAC secrets in a managed vault and support dual-secret verification during HMAC rotation so keys can be rotated without downtime.
+- **n8n reliability and alerting**: Back n8n with PostgreSQL instead of SQLite (and Redis queue mode if volume grows), connect **LendLoop error handler** to real alerting (Slack, PagerDuty, or on-call email), and add dead-letter inspection/replay for permanently failed webhook deliveries.
+- **Database scaling and pagination**: Run on managed Convex Cloud (or hardened self-hosted Convex with automated encrypted backups), replace fixed `take(50)` query limits with cursor pagination, and add rate limiting on public and borrow-request endpoints.
+- **Auditability and data lifecycle**: Add an immutable audit log for admin actions (listing removals, trusted-lender changes), define retention/deletion rules for `loans` and `automationEvents`, and subscribe to Clerk user-deletion webhooks to anonymize or purge removed accounts.
+- **Environments and CI**: Separate `dev`, `staging`, and `prod` instances for Clerk, Convex, and n8n, and run automated tests (Convex unit tests for RBAC/overlap/HMAC rules plus CI lint and build checks) on every pull request.

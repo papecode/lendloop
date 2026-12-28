@@ -32,5 +32,21 @@ services:
       backend:
         condition: service_healthy
 
+  n8n:
+    image: docker.n8n.io/n8nio/n8n:latest
+    restart: unless-stopped
+    ports:
+      - "${N8N_PORT:-5678}:5678"
+    environment:
+      - TZ=${TZ:-UTC}
+      - GENERIC_TIMEZONE=${GENERIC_TIMEZONE:-UTC}
+      - CONVEX_SITE_URL=${CONVEX_SITE_URL:-http://host.docker.internal:3211}
+      - N8N_BLOCK_ENV_ACCESS_IN_NODE=false
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - n8n-data:/home/node/.n8n
+
 volumes:
   convex-data:
+  n8n-data:
